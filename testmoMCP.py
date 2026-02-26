@@ -269,7 +269,8 @@ async def create_test_case(
     folder_id: Optional[int] = None,
     priority_id: Optional[int] = None,
     template_id: Optional[int] = None,
-    estimate: Optional[int] = None
+    estimate: Optional[int] = None,
+    issues: Optional[List[dict]] = None
 ) -> str:
     """
     Create a new Test Case in Testmo with proper steps formatting.
@@ -286,7 +287,12 @@ async def create_test_case(
         priority_id: Optional priority ID (1=Low, 2=Medium, 3=High, 4=Critical).
         template_id: Optional template ID. Use get_project_templates to find the 'Case (steps)' template ID.
         estimate: Optional estimated execution time in minutes (e.g., 60 for 1 hour, 480 for 8 hours).
-    
+        issues: Optional list of issues to link to the test case. Each issue is a dict with:
+                - display_id (str): The issue key/ID shown in the tracker, e.g. "PROJ-123" for Jira.
+                - integration_id (int): The Testmo integration ID for the tracker (Jira, GitHub, etc.).
+                - connection_project_id (int, optional): Required only for GitHub or GitLab issues.
+                Example: [{"display_id": "PROJ-123", "integration_id": 1}]
+
     Example steps format:
         "1. Navigate to login page | Expected: Login page loads
          2. Enter valid credentials | Expected: Fields accept input  
@@ -319,6 +325,10 @@ async def create_test_case(
     # Description
     if description:
         payload["custom_description"] = description
+
+    # Issue link
+    if issues is not None:
+        payload["issues"] = issues        
     
     # Parse and add steps in Testmo's required format
     # Format: [{"text1": "<p>step</p>", "text3": "<p>expected</p>"}, ...]
@@ -371,12 +381,13 @@ async def create_test_case_with_steps_json(
     folder_id: Optional[int] = None,
     priority_id: Optional[int] = None,
     template_id: Optional[int] = None,
-    estimate: Optional[int] = None
+    estimate: Optional[int] = None,
+    issues: Optional[List[dict]] = None
 ) -> str:
     """
     Create a test case with steps provided as JSON array for more control.
     Use this when you need precise control over step formatting.
-    
+
     Args:
         project_id: The ID of the project.
         title: The name/summary of the test case.
@@ -388,6 +399,11 @@ async def create_test_case_with_steps_json(
         priority_id: Optional priority (1=Low, 2=Medium, 3=High, 4=Critical).
         template_id: Template ID (use get_project_templates to find 'Case (steps)' template).
         estimate: Estimated time in minutes (e.g., 60 for 1 hour, 480 for 8 hours/1 day).
+        issues: Optional list of issues to link to the test case. Each issue is a dict with:
+                - display_id (str): The issue key/ID shown in the tracker, e.g. "PROJ-123" for Jira.
+                - integration_id (int): The Testmo integration ID for the tracker (Jira, GitHub, etc.).
+                - connection_project_id (int, optional): Required only for GitHub or GitLab issues.
+                Example: [{"display_id": "PROJ-123", "integration_id": 1}]
     """
     if not TESTMO_BASE_URL:
         return "Error: TESTMO_BASE_URL is not configured."
@@ -429,7 +445,9 @@ async def create_test_case_with_steps_json(
         payload["custom_priority"] = priority_id
     if description:
         payload["custom_description"] = description
-    
+    if issues is not None:
+        payload["issues"] = issues
+
     request_body = {"cases": [payload]}
 
     async with httpx.AsyncClient() as client:
@@ -597,7 +615,8 @@ async def update_test_case(
     name: Optional[str] = None,
     folder_id: Optional[int] = None,
     state_id: Optional[int] = None,
-    estimate: Optional[int] = None
+    estimate: Optional[int] = None,
+    issues: Optional[List[dict]] = None
 ) -> str:
     """
     Update an existing test case's basic fields.
@@ -609,6 +628,11 @@ async def update_test_case(
         folder_id: New folder ID.
         state_id: New state ID.
         estimate: New estimate in minutes (e.g., 60 for 1 hour, 480 for 8 hours/1 day).
+        issues: Optional list of issues to link to the test case. Each issue is a dict with:
+                - display_id (str): The issue key/ID shown in the tracker, e.g. "PROJ-123" for Jira.
+                - integration_id (int): The Testmo integration ID for the tracker (Jira, GitHub, etc.).
+                - connection_project_id (int, optional): Required only for GitHub or GitLab issues.
+                Example: [{"display_id": "PROJ-123", "integration_id": 1}]
     """
     if not TESTMO_BASE_URL:
         return "Error: TESTMO_BASE_URL is not configured."
@@ -625,6 +649,8 @@ async def update_test_case(
         payload["state_id"] = state_id
     if estimate is not None:
         payload["estimate"] = estimate
+    if issues is not None:
+        payload["issues"] = issues    
 
     async with httpx.AsyncClient() as client:
         try:
