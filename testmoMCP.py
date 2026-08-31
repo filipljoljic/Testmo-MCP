@@ -590,33 +590,16 @@ async def list_test_cases(
             return f"Error: {str(e)}"
 
 
-@mcp.tool()
-async def update_test_case(
-    project_id: int,
+def _build_update_test_case_payload(
     case_id: int,
     name: Optional[str] = None,
     folder_id: Optional[int] = None,
     state_id: Optional[int] = None,
-    estimate: Optional[int] = None
-) -> str:
-    """
-    Update an existing test case's basic fields.
-    
-    Args:
-        project_id: The project ID.
-        case_id: The test case ID to update.
-        name: New name for the test case.
-        folder_id: New folder ID.
-        state_id: New state ID.
-        estimate: New estimate in minutes (e.g., 60 for 1 hour, 480 for 8 hours/1 day).
-    """
-    if not TESTMO_BASE_URL:
-        return "Error: TESTMO_BASE_URL is not configured."
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"ids": [case_id]}
 
-    url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases"
-    
-    payload = {"ids": [case_id]}
-    
     if name:
         payload["name"] = name
     if folder_id is not None:
@@ -625,6 +608,48 @@ async def update_test_case(
         payload["state_id"] = state_id
     if estimate is not None:
         payload["estimate"] = estimate
+    if custom_expiration_date is not None:
+        payload["custom_expiration_date"] = custom_expiration_date
+
+    return payload
+
+
+@mcp.tool()
+async def update_test_case(
+    project_id: int,
+    case_id: int,
+    name: Optional[str] = None,
+    folder_id: Optional[int] = None,
+    state_id: Optional[int] = None,
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None
+) -> str:
+    """
+    Update an existing test case's basic fields and expiration date.
+    
+    Args:
+        project_id: The project ID.
+        case_id: The test case ID to update.
+        name: New name for the test case.
+        folder_id: New folder ID.
+        state_id: New state ID.
+        estimate: New estimate in minutes (e.g., 60 for 1 hour, 480 for 8 hours/1 day).
+        custom_expiration_date: Expiration date in YYYY-MM-DD format. Include this
+            when Expiration Date is configured as a required Testmo custom field.
+    """
+    if not TESTMO_BASE_URL:
+        return "Error: TESTMO_BASE_URL is not configured."
+
+    url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases"
+    
+    payload = _build_update_test_case_payload(
+        case_id=case_id,
+        name=name,
+        folder_id=folder_id,
+        state_id=state_id,
+        estimate=estimate,
+        custom_expiration_date=custom_expiration_date
+    )
 
     async with httpx.AsyncClient() as client:
         try:

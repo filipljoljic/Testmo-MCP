@@ -129,6 +129,9 @@ Add to your Cursor MCP settings:
 | `update_test_case` | Update an existing test case |
 | `delete_test_cases` | Delete one or more test cases |
 
+`update_test_case` accepts `custom_expiration_date` in `YYYY-MM-DD` format for
+projects where Expiration Date is a required case field.
+
 ### Folder Management
 
 | Tool | Description |
