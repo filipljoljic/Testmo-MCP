@@ -80,7 +80,8 @@ Add the following to your Claude Desktop configuration (`claude_desktop_config.j
       "args": ["/path/to/Testmo-MCP/testmoMCP.py"],
       "env": {
         "TESTMO_BASE_URL": "https://your-instance.testmo.net",
-        "TESTMO_TOKEN": "your_api_token_here"
+        "TESTMO_TOKEN": "your_api_token_here",
+        "TESTMO_DEFAULT_EXPIRATION_DATE": "2030-12-31"
       }
     }
   }
@@ -99,7 +100,8 @@ Add to your Cursor MCP settings:
       "args": ["/path/to/Testmo-MCP/testmoMCP.py"],
       "env": {
         "TESTMO_BASE_URL": "https://your-instance.testmo.net",
-        "TESTMO_TOKEN": "your_api_token_here"
+        "TESTMO_TOKEN": "your_api_token_here",
+        "TESTMO_DEFAULT_EXPIRATION_DATE": "2030-12-31"
       }
     }
   }
@@ -129,8 +131,12 @@ Add to your Cursor MCP settings:
 | `update_test_case` | Update an existing test case |
 | `delete_test_cases` | Delete one or more test cases |
 
-`update_test_case` accepts `custom_expiration_date` in `YYYY-MM-DD` format for
-projects where Expiration Date is a required case field.
+`create_test_case` and `create_test_case_with_steps_json` accept `custom_expiration_date`
+in `YYYY-MM-DD` format. If omitted, they use `TESTMO_DEFAULT_EXPIRATION_DATE` when that
+environment variable is set. This is required for Testmo projects where Expiration Date
+is a mandatory case field.
+
+`update_test_case` can also replace `description` and `steps` / `steps_json`.
 
 ### Folder Management
 
@@ -143,7 +149,10 @@ projects where Expiration Date is a required case field.
 | Tool | Description |
 |------|-------------|
 | `list_test_runs` | List test runs in a project |
-| `create_manual_test_run` | Create a manual test run (note: limited API support) |
+| `create_manual_test_run` | Create a manual test run for selected cases or the whole project |
+| `list_run_tests` | List tests in a run, including case IDs |
+| `get_result_statuses` | List pass/fail status IDs for a project |
+| `add_test_result` | Record a result (`passed`, `failed`, `blocked`, or a status ID) for a case in a run |
 
 ### Debugging
 
@@ -202,8 +211,10 @@ This MCP server integrates with the [Testmo REST API v1](https://docs.testmo.com
 - `GET /api/v1/projects/{id}/cases` - List test cases
 - `PATCH /api/v1/projects/{id}/cases` - Update test cases
 - `DELETE /api/v1/projects/{id}/cases` - Delete test cases
-- `GET /api/v1/projects/{id}/folders` - List folders
-- `POST /api/v1/projects/{id}/folders` - Create folders
+- `POST /api/v1/projects/{id}/runs` - Create manual test runs
+- `GET /api/v1/projects/{id}/statuses` - List result statuses
+- `GET /api/v1/runs/{id}/tests` - List tests in a run
+- `POST /api/v1/runs/{id}/tests/{test_id}/results` - Record a result
 
 ## Priority Values
 
