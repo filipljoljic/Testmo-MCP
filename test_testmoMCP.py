@@ -1,9 +1,12 @@
 import unittest
+from unittest.mock import patch
 
 import testmoMCP
 from testmoMCP import (
     _build_create_test_case_payload,
+    _build_test_result_payload,
     _build_update_test_case_payload,
+    _find_run_test_id,
     _format_steps_from_json_list,
     _match_status_id,
     parse_steps_to_testmo_format,
@@ -109,6 +112,116 @@ class StatusMatchingTests(unittest.TestCase):
         self.assertEqual(_match_status_id(statuses, "pass"), 2)
         self.assertEqual(_match_status_id(statuses, "FAILED"), 3)
         self.assertEqual(_match_status_id(statuses, "4"), 4)
+
+
+class RunResultTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lists_run_tests_via_latest_results_endpoint(self):
+        class Response:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "result": [{
+                        "id": 538,
+                        "run_id": 87,
+                        "test_id": 4201,
+                        "case_id": 35802,
+                        "status_id": 2
+                    }]
+                }
+
+        class Client:
+            def __init__(self):
+                self.requested_url = None
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc_value, traceback):
+                return False
+
+            async def get(self, url, headers):
+                self.requested_url = url
+                return Response()
+
+        original_url = testmoMCP.TESTMO_BASE_URL
+        original_token = testmoMCP.TESTMO_TOKEN
+        testmoMCP.TESTMO_BASE_URL = "https://example.testmo.net"
+        testmoMCP.TESTMO_TOKEN = "test-token"
+        try:
+            client = Client()
+            with patch("testmoMCP.httpx.AsyncClient", return_value=client):
+                output = await testmoMCP.list_run_tests(run_id=87)
+
+            self.assertEqual(
+                client.requested_url,
+                "https://example.testmo.net/api/v1/runs/87/results"
+                "?get_latest_result=true&per_page=100"
+            )
+            self.assertIn("Test ID: 4201 | Case ID: 35802 | Status ID: 2", output)
+        finally:
+            testmoMCP.TESTMO_BASE_URL = original_url
+            testmoMCP.TESTMO_TOKEN = original_token
+
+    async def test_finds_run_test_id_via_results_endpoint(self):
+        class Response:
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "result": [{
+                        "id": 538,
+                        "run_id": 87,
+                        "test_id": 4201,
+                        "case_id": 35802,
+                        "status_id": 2
+                    }]
+                }
+
+        class Client:
+            def __init__(self):
+                self.requested_url = None
+
+            async def get(self, url, headers):
+                self.requested_url = url
+                return Response()
+
+        original_url = testmoMCP.TESTMO_BASE_URL
+        original_token = testmoMCP.TESTMO_TOKEN
+        testmoMCP.TESTMO_BASE_URL = "https://example.testmo.net"
+        testmoMCP.TESTMO_TOKEN = "test-token"
+        try:
+            client = Client()
+            test_id = await _find_run_test_id(client, run_id=87, case_id=35802)
+
+            self.assertEqual(test_id, 4201)
+            self.assertEqual(
+                client.requested_url,
+                "https://example.testmo.net/api/v1/runs/87/results"
+                "?case_id=35802&get_latest_result=true&per_page=100"
+            )
+        finally:
+            testmoMCP.TESTMO_BASE_URL = original_url
+            testmoMCP.TESTMO_TOKEN = original_token
+
+    def test_builds_documented_result_payload(self):
+        payload = _build_test_result_payload(
+            status_id=3,
+            comment="<p>Login button unresponsive.</p>",
+            elapsed=45
+        )
+
+        self.assertEqual(
+            payload,
+            {
+                "status_id": 3,
+                "comment": "<p>Login button unresponsive.</p>",
+                "elapsed": 45
+            }
+        )
+        self.assertNotIn("note", payload)
 
 
 if __name__ == "__main__":

@@ -924,7 +924,10 @@ async def list_run_tests(run_id: int, limit: int = 100) -> str:
     if not TESTMO_BASE_URL:
         return "Error: TESTMO_BASE_URL is not configured."
 
-    url = f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/tests?limit={limit}"
+    url = (
+        f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/results"
+        f"?get_latest_result=true&per_page={limit}"
+    )
     async with httpx.AsyncClient() as client:
         try:
             response = await client.get(url, headers=get_headers())
@@ -935,10 +938,9 @@ async def list_run_tests(run_id: int, limit: int = 100) -> str:
             output = [f"Tests in Run {run_id}:"]
             output.append("-" * 50)
             for test in tests:
-                case_id = test.get("case_id") or test.get("repository_case_id")
                 output.append(
-                    f"Test ID: {test.get('id')} | Case ID: {case_id} | "
-                    f"Name: {test.get('name')} | Status ID: {test.get('status_id')}"
+                    f"Test ID: {test.get('test_id')} | Case ID: {test.get('case_id')} | "
+                    f"Status ID: {test.get('status_id')}"
                 )
             return "\n".join(output)
         except httpx.HTTPStatusError as e:
@@ -948,24 +950,29 @@ async def list_run_tests(run_id: int, limit: int = 100) -> str:
 
 
 async def _find_run_test_id(client: httpx.AsyncClient, run_id: int, case_id: int) -> Optional[int]:
-    urls = [
-        f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/tests?case_id={case_id}&limit=100",
-        f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/tests?limit=100"
-    ]
-    for url in urls:
-        response = await client.get(url, headers=get_headers())
-        if response.status_code != 200:
-            continue
-        tests = response.json().get("result", [])
-        for test in tests:
-            if test.get("case_id") == case_id or test.get("repository_case_id") == case_id:
-                return test.get("id")
-        if "case_id=" not in url:
-            for test in tests:
-                case = test.get("case") or {}
-                if isinstance(case, dict) and case.get("id") == case_id:
-                    return test.get("id")
+    url = (
+        f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/results"
+        f"?case_id={case_id}&get_latest_result=true&per_page=100"
+    )
+    response = await client.get(url, headers=get_headers())
+    response.raise_for_status()
+    for result in response.json().get("result", []):
+        if result.get("case_id") == case_id:
+            return result.get("test_id")
     return None
+
+
+def _build_test_result_payload(
+    status_id: int,
+    comment: Optional[str] = None,
+    elapsed: Optional[int] = None
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"status_id": status_id}
+    if comment:
+        payload["comment"] = comment
+    if elapsed is not None:
+        payload["elapsed"] = elapsed
+    return payload
 
 
 @mcp.tool()
@@ -1013,12 +1020,7 @@ async def add_test_result(
                     "Confirm the case is included in the run with list_run_tests."
                 )
 
-            payload: Dict[str, Any] = {"status_id": status_id}
-            if comment:
-                payload["comment"] = comment
-                payload["note"] = comment
-            if elapsed is not None:
-                payload["elapsed"] = elapsed
+            payload = _build_test_result_payload(status_id, comment, elapsed)
 
             url = f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/tests/{run_test_id}/results"
             response = await client.post(url, json=payload, headers=get_headers())
