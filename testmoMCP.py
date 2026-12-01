@@ -13,6 +13,8 @@ mcp = FastMCP("Testmo MCP")
 # Users should set these environment variables or pass them when running
 TESTMO_BASE_URL = os.getenv("TESTMO_BASE_URL")  # e.g., "https://mycompany.testmo.net"
 TESTMO_TOKEN = os.getenv("TESTMO_TOKEN")
+# Optional default for instances where Expiration Date is a required custom field.
+TESTMO_DEFAULT_EXPIRATION_DATE = os.getenv("TESTMO_DEFAULT_EXPIRATION_DATE")
 
 if not TESTMO_BASE_URL or not TESTMO_TOKEN:
     print("Warning: TESTMO_BASE_URL or TESTMO_TOKEN environment variables are not set.")
@@ -259,6 +261,160 @@ def parse_steps_to_testmo_format(steps_text: str) -> List[Dict[str, str]]:
     return steps_list
 
 
+def _format_steps_from_json_list(steps: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    formatted_steps: List[Dict[str, str]] = []
+    for step in steps:
+        if "text1" in step:
+            formatted_steps.append({
+                "text1": step.get("text1") or "<p></p>",
+                "text3": step.get("text3") or "<p></p>"
+            })
+            continue
+
+        content = step.get("content", step.get("step", step.get("description", "")))
+        expected = step.get("expected", step.get("expected_result", step.get("result", "")))
+        formatted_steps.append({
+            "text1": f"<p>{content}</p>",
+            "text3": f"<p>{expected}</p>" if expected else "<p></p>"
+        })
+    return formatted_steps
+
+
+def _resolve_expiration_date(custom_expiration_date: Optional[str] = None) -> Optional[str]:
+    if custom_expiration_date is not None:
+        return custom_expiration_date
+    return TESTMO_DEFAULT_EXPIRATION_DATE or None
+
+
+def _build_create_test_case_payload(
+    title: str,
+    description: Optional[str] = None,
+    steps: Optional[str] = None,
+    expected_result: Optional[str] = None,
+    folder_id: Optional[int] = None,
+    priority_id: Optional[int] = None,
+    template_id: Optional[int] = None,
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"name": title}
+
+    if folder_id:
+        payload["folder_id"] = folder_id
+    if template_id:
+        payload["template_id"] = template_id
+    if estimate:
+        payload["estimate"] = estimate
+    if priority_id:
+        payload["custom_priority"] = priority_id
+    if description:
+        payload["custom_description"] = description
+
+    expiration_date = _resolve_expiration_date(custom_expiration_date)
+    if expiration_date:
+        payload["custom_expiration_date"] = expiration_date
+
+    if steps:
+        parsed_steps = parse_steps_to_testmo_format(steps)
+        if expected_result and parsed_steps:
+            last_step = parsed_steps[-1]
+            if last_step.get("text3") == "<p></p>":
+                last_step["text3"] = f"<p>{expected_result}</p>"
+        payload["custom_steps"] = parsed_steps
+    elif expected_result:
+        if description:
+            payload["custom_description"] = f"{description}\n\nExpected Result: {expected_result}"
+        else:
+            payload["custom_description"] = f"Expected Result: {expected_result}"
+
+    return payload
+
+
+def _build_update_test_case_payload(
+    case_id: int,
+    name: Optional[str] = None,
+    folder_id: Optional[int] = None,
+    state_id: Optional[int] = None,
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None,
+    description: Optional[str] = None,
+    steps: Optional[str] = None,
+    steps_json: Optional[str] = None,
+    priority_id: Optional[int] = None
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"ids": [case_id]}
+
+    if name:
+        payload["name"] = name
+    if folder_id is not None:
+        payload["folder_id"] = folder_id
+    if state_id is not None:
+        payload["state_id"] = state_id
+    if estimate is not None:
+        payload["estimate"] = estimate
+    if custom_expiration_date is not None:
+        payload["custom_expiration_date"] = custom_expiration_date
+    elif TESTMO_DEFAULT_EXPIRATION_DATE:
+        payload["custom_expiration_date"] = TESTMO_DEFAULT_EXPIRATION_DATE
+    if description is not None:
+        payload["custom_description"] = description
+    if priority_id is not None:
+        payload["custom_priority"] = priority_id
+
+    if steps_json:
+        parsed = json.loads(steps_json)
+        payload["custom_steps"] = _format_steps_from_json_list(parsed)
+    elif steps:
+        payload["custom_steps"] = parse_steps_to_testmo_format(steps)
+
+    return payload
+
+
+def _status_lookup_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.strip().lower())
+
+
+def _match_status_id(statuses: List[Dict[str, Any]], status: str) -> Optional[int]:
+    if status.isdigit():
+        return int(status)
+
+    wanted = _status_lookup_key(status)
+    aliases = {
+        "pass": "passed",
+        "ok": "passed",
+        "fail": "failed",
+        "blocked": "blocked",
+        "untested": "untested",
+        "retest": "retest",
+        "skipped": "skipped"
+    }
+    wanted = aliases.get(wanted, wanted)
+
+    for item in statuses:
+        names = [
+            str(item.get("system_name") or ""),
+            str(item.get("name") or "")
+        ]
+        names.extend(str(alias) for alias in (item.get("aliases") or []))
+        if any(_status_lookup_key(name) == wanted for name in names if name):
+            return item.get("id")
+    return None
+
+
+def _extract_run_id(result: Any) -> Optional[int]:
+    if isinstance(result, dict):
+        if result.get("id"):
+            return result.get("id")
+        nested = result.get("result")
+        if isinstance(nested, dict):
+            return nested.get("id")
+        if isinstance(nested, list) and nested:
+            first = nested[0]
+            if isinstance(first, dict):
+                return first.get("id")
+    return None
+
+
 @mcp.tool()
 async def create_test_case(
     project_id: int, 
@@ -269,7 +425,8 @@ async def create_test_case(
     folder_id: Optional[int] = None,
     priority_id: Optional[int] = None,
     template_id: Optional[int] = None,
-    estimate: Optional[int] = None
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None
 ) -> str:
     """
     Create a new Test Case in Testmo with proper steps formatting.
@@ -286,6 +443,9 @@ async def create_test_case(
         priority_id: Optional priority ID (1=Low, 2=Medium, 3=High, 4=Critical).
         template_id: Optional template ID. Use get_project_templates to find the 'Case (steps)' template ID.
         estimate: Optional estimated execution time in minutes (e.g., 60 for 1 hour, 480 for 8 hours).
+        custom_expiration_date: Expiration date in YYYY-MM-DD format. Include this
+            when Expiration Date is a required Testmo custom field. Falls back to
+            TESTMO_DEFAULT_EXPIRATION_DATE when set.
     
     Example steps format:
         "1. Navigate to login page | Expected: Login page loads
@@ -296,51 +456,17 @@ async def create_test_case(
         return "Error: TESTMO_BASE_URL is not configured."
 
     url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases"
-    
-    # Construct Payload with Testmo's expected field names
-    payload = {
-        "name": title,
-    }
-    
-    # Add optional fields
-    if folder_id:
-        payload["folder_id"] = folder_id
-    if template_id:
-        payload["template_id"] = template_id
-    
-    # Estimate - pass as minutes directly (Testmo stores in minutes)
-    if estimate:
-        payload["estimate"] = estimate
-    
-    # Priority - use custom_priority field
-    if priority_id:
-        payload["custom_priority"] = priority_id
-    
-    # Description
-    if description:
-        payload["custom_description"] = description
-    
-    # Parse and add steps in Testmo's required format
-    # Format: [{"text1": "<p>step</p>", "text3": "<p>expected</p>"}, ...]
-    if steps:
-        parsed_steps = parse_steps_to_testmo_format(steps)
-        
-        # If we have an overall expected_result but steps don't have individual ones,
-        # add it to the last step
-        if expected_result and parsed_steps:
-            last_step = parsed_steps[-1]
-            if last_step.get("text3") == "<p></p>":
-                last_step["text3"] = f"<p>{expected_result}</p>"
-        
-        payload["custom_steps"] = parsed_steps
-    elif expected_result:
-        # No steps but have expected result - add to description
-        if description:
-            payload["custom_description"] = f"{description}\n\nExpected Result: {expected_result}"
-        else:
-            payload["custom_description"] = f"Expected Result: {expected_result}"
-    
-    # Testmo API expects cases to be wrapped in a "cases" array
+    payload = _build_create_test_case_payload(
+        title=title,
+        description=description,
+        steps=steps,
+        expected_result=expected_result,
+        folder_id=folder_id,
+        priority_id=priority_id,
+        template_id=template_id,
+        estimate=estimate,
+        custom_expiration_date=custom_expiration_date
+    )
     request_body = {"cases": [payload]}
 
     async with httpx.AsyncClient() as client:
@@ -371,7 +497,8 @@ async def create_test_case_with_steps_json(
     folder_id: Optional[int] = None,
     priority_id: Optional[int] = None,
     template_id: Optional[int] = None,
-    estimate: Optional[int] = None
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None
 ) -> str:
     """
     Create a test case with steps provided as JSON array for more control.
@@ -388,6 +515,8 @@ async def create_test_case_with_steps_json(
         priority_id: Optional priority (1=Low, 2=Medium, 3=High, 4=Critical).
         template_id: Template ID (use get_project_templates to find 'Case (steps)' template).
         estimate: Estimated time in minutes (e.g., 60 for 1 hour, 480 for 8 hours/1 day).
+        custom_expiration_date: Expiration date in YYYY-MM-DD format. Falls back to
+            TESTMO_DEFAULT_EXPIRATION_DATE when set.
     """
     if not TESTMO_BASE_URL:
         return "Error: TESTMO_BASE_URL is not configured."
@@ -397,20 +526,7 @@ async def create_test_case_with_steps_json(
     except json.JSONDecodeError as e:
         return f"Invalid JSON for steps: {str(e)}"
 
-    # Convert simple format to Testmo format if needed
-    formatted_steps = []
-    for step in steps:
-        if "text1" in step:
-            # Already in Testmo format
-            formatted_steps.append(step)
-        else:
-            # Convert from simple format
-            content = step.get("content", step.get("step", step.get("description", "")))
-            expected = step.get("expected", step.get("expected_result", step.get("result", "")))
-            formatted_steps.append({
-                "text1": f"<p>{content}</p>",
-                "text3": f"<p>{expected}</p>" if expected else "<p></p>"
-            })
+    formatted_steps = _format_steps_from_json_list(steps)
 
     url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases"
     
@@ -429,6 +545,9 @@ async def create_test_case_with_steps_json(
         payload["custom_priority"] = priority_id
     if description:
         payload["custom_description"] = description
+    expiration_date = _resolve_expiration_date(custom_expiration_date)
+    if expiration_date:
+        payload["custom_expiration_date"] = expiration_date
     
     request_body = {"cases": [payload]}
 
@@ -450,8 +569,49 @@ async def create_test_case_with_steps_json(
             return f"Error: {str(e)}"
 
 
+def _format_test_case_details(case_id: int, case: Dict[str, Any]) -> str:
+    output = [f"Test Case Details (ID: {case_id}):"]
+    output.append("-" * 50)
+    output.append(f"Name: {case.get('name')}")
+    output.append(f"Template ID: {case.get('template_id')}")
+    output.append(f"Folder ID: {case.get('folder_id')}")
+    output.append(f"State ID: {case.get('state_id')}")
+
+    est = case.get('estimate')
+    if est:
+        hours = est // 60
+        mins = est % 60
+        if hours > 0 and mins > 0:
+            est_str = f"{hours}h {mins}m"
+        elif hours > 0:
+            est_str = f"{hours}h"
+        else:
+            est_str = f"{mins}m"
+        output.append(f"Estimate: {est_str} ({est} minutes)")
+    else:
+        output.append("Estimate: Not set")
+
+    output.append(f"Created: {case.get('created_at')}")
+    output.append(f"Updated: {case.get('updated_at')}")
+
+    custom_fields = []
+    for key, value in case.items():
+        if key.startswith('custom_'):
+            custom_fields.append(f"  {key}: {value}")
+
+    if custom_fields:
+        output.append("-" * 50)
+        output.append("Custom Fields:")
+        output.extend(custom_fields)
+
+    output.append("-" * 50)
+    output.append("\nFull case data (JSON):")
+    output.append(json.dumps(case, indent=2))
+    return "\n".join(output)
+
+
 @mcp.tool()
-async def get_test_case(project_id: int, case_id: int) -> str:
+async def get_test_case(project_id: int, case_id: int, folder_id: Optional[int] = None) -> str:
     """
     Get details of a specific test case including its steps and custom fields.
     Useful for verifying created test cases or understanding the structure.
@@ -459,76 +619,47 @@ async def get_test_case(project_id: int, case_id: int) -> str:
     Args:
         project_id: The project ID.
         case_id: The test case ID.
+        folder_id: Optional folder ID to search first. Speeds up lookup for older cases.
     """
     if not TESTMO_BASE_URL:
         return "Error: TESTMO_BASE_URL is not configured."
 
-    # Testmo API doesn't have a single case endpoint, so we fetch cases and filter
-    # Use sort by ID descending and limit to optimize when looking for recent cases
-    url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases?expands=templates,folders&limit=100&sort=repository_cases:id&order=desc"
-    
     async with httpx.AsyncClient() as client:
         try:
-            response = await client.get(url, headers=get_headers())
-            response.raise_for_status()
-            data = response.json()
-            
-            cases = data.get("result", [])
-            
-            # Find the specific case by ID
+            single_url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases/{case_id}"
+            single_response = await client.get(single_url, headers=get_headers())
+            if single_response.status_code == 200:
+                single_data = single_response.json()
+                case = single_data.get("result", single_data)
+                if isinstance(case, dict) and case.get("id"):
+                    return _format_test_case_details(case_id, case)
+
             case = None
-            for c in cases:
-                if isinstance(c, dict) and c.get('id') == case_id:
-                    case = c
+            page = 1
+            while page <= 20 and case is None:
+                url = (
+                    f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases"
+                    f"?expands=templates,folders&limit=100&page={page}"
+                    f"&sort=repository_cases:id&order=desc"
+                )
+                if folder_id:
+                    url += f"&folder_id={folder_id}"
+                response = await client.get(url, headers=get_headers())
+                response.raise_for_status()
+                data = response.json()
+                cases = data.get("result", [])
+                for c in cases:
+                    if isinstance(c, dict) and c.get('id') == case_id:
+                        case = c
+                        break
+                if not cases or len(cases) < 100:
                     break
+                page += 1
             
             if not case:
-                return f"Test case with ID {case_id} not found in the first 100 results."
+                return f"Test case with ID {case_id} not found after searching {page} page(s)."
             
-            # Build output
-            output = [f"Test Case Details (ID: {case_id}):"]
-            output.append("-" * 50)
-            output.append(f"Name: {case.get('name')}")
-            output.append(f"Template ID: {case.get('template_id')}")
-            output.append(f"Folder ID: {case.get('folder_id')}")
-            output.append(f"State ID: {case.get('state_id')}")
-            
-            # Format estimate nicely
-            est = case.get('estimate')
-            if est:
-                hours = est // 60
-                mins = est % 60
-                if hours > 0 and mins > 0:
-                    est_str = f"{hours}h {mins}m"
-                elif hours > 0:
-                    est_str = f"{hours}h"
-                else:
-                    est_str = f"{mins}m"
-                output.append(f"Estimate: {est_str} ({est} minutes)")
-            else:
-                output.append(f"Estimate: Not set")
-            
-            output.append(f"Created: {case.get('created_at')}")
-            output.append(f"Updated: {case.get('updated_at')}")
-            
-            # Show custom fields if present
-            custom_fields = []
-            for key, value in case.items():
-                if key.startswith('custom_'):
-                    custom_fields.append(f"  {key}: {value}")
-            
-            if custom_fields:
-                output.append("-" * 50)
-                output.append("Custom Fields:")
-                output.extend(custom_fields)
-            
-            output.append("-" * 50)
-            
-            # Include raw JSON for debugging
-            output.append("\nFull case data (JSON):")
-            output.append(json.dumps(case, indent=2))
-            
-            return "\n".join(output)
+            return _format_test_case_details(case_id, case)
         except httpx.HTTPStatusError as e:
             return f"API Error: {e.response.status_code} - {e.response.text}"
         except Exception as e:
@@ -597,10 +728,15 @@ async def update_test_case(
     name: Optional[str] = None,
     folder_id: Optional[int] = None,
     state_id: Optional[int] = None,
-    estimate: Optional[int] = None
+    estimate: Optional[int] = None,
+    custom_expiration_date: Optional[str] = None,
+    description: Optional[str] = None,
+    steps: Optional[str] = None,
+    steps_json: Optional[str] = None,
+    priority_id: Optional[int] = None
 ) -> str:
     """
-    Update an existing test case's basic fields.
+    Update an existing test case, including description and steps.
     
     Args:
         project_id: The project ID.
@@ -609,22 +745,34 @@ async def update_test_case(
         folder_id: New folder ID.
         state_id: New state ID.
         estimate: New estimate in minutes (e.g., 60 for 1 hour, 480 for 8 hours/1 day).
+        custom_expiration_date: Expiration date in YYYY-MM-DD format. Include this
+            when Expiration Date is configured as a required Testmo custom field.
+            Falls back to TESTMO_DEFAULT_EXPIRATION_DATE when set.
+        description: New description/preconditions HTML or text.
+        steps: Replacement steps using "1. Action | Expected: result" format.
+        steps_json: Replacement steps as JSON array. Overrides `steps` when both are set.
+        priority_id: New priority (1=Low, 2=Medium, 3=High, 4=Critical).
     """
     if not TESTMO_BASE_URL:
         return "Error: TESTMO_BASE_URL is not configured."
 
     url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/cases"
-    
-    payload = {"ids": [case_id]}
-    
-    if name:
-        payload["name"] = name
-    if folder_id is not None:
-        payload["folder_id"] = folder_id
-    if state_id is not None:
-        payload["state_id"] = state_id
-    if estimate is not None:
-        payload["estimate"] = estimate
+
+    try:
+        payload = _build_update_test_case_payload(
+            case_id=case_id,
+            name=name,
+            folder_id=folder_id,
+            state_id=state_id,
+            estimate=estimate,
+            custom_expiration_date=custom_expiration_date,
+            description=description,
+            steps=steps,
+            steps_json=steps_json,
+            priority_id=priority_id
+        )
+    except json.JSONDecodeError as e:
+        return f"Invalid JSON for steps: {str(e)}"
 
     async with httpx.AsyncClient() as client:
         try:
@@ -678,25 +826,216 @@ async def create_manual_test_run(
     project_id: int,
     name: str,
     description: Optional[str] = None,
-    milestone_id: Optional[int] = None
+    milestone_id: Optional[int] = None,
+    case_ids: Optional[str] = None,
+    include_all: bool = False
 ) -> str:
     """
-    Create a new Manual Test Run to execute tests.
-    
-    NOTE: The Testmo REST API v1 does not support creating manual test runs via API.
-    Manual test runs must be created through the Testmo web UI.
-    This function is included for future API versions that may support this feature.
+    Create a manual test run for selected cases or the whole project.
+
+    Args:
+        project_id: The project ID.
+        name: Name of the test run.
+        description: Optional run note/description.
+        milestone_id: Optional milestone to attach.
+        case_ids: Comma-separated repository case IDs to include.
+        include_all: When true, include all project cases. Ignored when case_ids is set.
     """
-    return """Error: The Testmo REST API v1 does not support creating manual test runs.
+    if not TESTMO_BASE_URL:
+        return "Error: TESTMO_BASE_URL is not configured."
 
-Manual test runs can only be created through the Testmo web interface:
-1. Go to your project in Testmo
-2. Click on "Test Runs" 
-3. Click "Add Test Run" button
-4. Configure and create your test run
+    payload: Dict[str, Any] = {"name": name}
+    if description:
+        payload["note"] = description
+    if milestone_id is not None:
+        payload["milestone_id"] = milestone_id
 
-For automation runs, use the Testmo CLI tool:
-https://docs.testmo.com/docs/automation/cli"""
+    parsed_case_ids: List[int] = []
+    if case_ids:
+        try:
+            parsed_case_ids = [int(item.strip()) for item in case_ids.split(",") if item.strip()]
+        except ValueError:
+            return "Invalid case_ids format. Please provide comma-separated integers."
+
+    if parsed_case_ids:
+        payload["include_all"] = False
+        payload["cases"] = parsed_case_ids
+    else:
+        payload["include_all"] = include_all
+
+    url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/runs"
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.post(url, json=payload, headers=get_headers())
+            response.raise_for_status()
+            data = response.json()
+            run_id = _extract_run_id(data.get("result", data))
+            if run_id:
+                return (
+                    f"Success! Test Run Created.\nID: {run_id}\nName: {name}\n"
+                    f"Link: {TESTMO_BASE_URL}/runs/view/{run_id}"
+                )
+            return f"Test run created.\nResponse:\n{json.dumps(data, indent=2)}"
+        except httpx.HTTPStatusError as e:
+            return f"Failed to create test run: {e.response.text}"
+        except Exception as e:
+            return f"Error: {str(e)}"
+
+
+@mcp.tool()
+async def get_result_statuses(project_id: int) -> str:
+    """
+    List result statuses for a project so pass/fail IDs can be recorded correctly.
+    """
+    if not TESTMO_BASE_URL:
+        return "Error: TESTMO_BASE_URL is not configured."
+
+    url = f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/statuses"
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(url, headers=get_headers())
+            response.raise_for_status()
+            statuses = response.json().get("result", [])
+            if not statuses:
+                return "No result statuses found."
+            output = [f"Result statuses for Project {project_id}:"]
+            output.append("-" * 50)
+            for status in statuses:
+                active = "active" if status.get("is_active", True) else "inactive"
+                passed = "passed" if status.get("is_passed") else ""
+                failed = "failed" if status.get("is_failed") else ""
+                flags = ", ".join(item for item in [active, passed, failed] if item)
+                output.append(
+                    f"ID: {status.get('id')} | Name: {status.get('name')} | "
+                    f"System: {status.get('system_name')} | {flags}"
+                )
+            return "\n".join(output)
+        except httpx.HTTPStatusError as e:
+            return f"API Error: {e.response.status_code} - {e.response.text}"
+        except Exception as e:
+            return f"Error: {str(e)}"
+
+
+@mcp.tool()
+async def list_run_tests(run_id: int, limit: int = 100) -> str:
+    """
+    List tests in a manual run, including repository case IDs needed to record results.
+    """
+    if not TESTMO_BASE_URL:
+        return "Error: TESTMO_BASE_URL is not configured."
+
+    url = (
+        f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/results"
+        f"?get_latest_result=true&per_page={limit}"
+    )
+    async with httpx.AsyncClient() as client:
+        try:
+            response = await client.get(url, headers=get_headers())
+            response.raise_for_status()
+            tests = response.json().get("result", [])
+            if not tests:
+                return "No tests found in this run."
+            output = [f"Tests in Run {run_id}:"]
+            output.append("-" * 50)
+            for test in tests:
+                output.append(
+                    f"Test ID: {test.get('test_id')} | Case ID: {test.get('case_id')} | "
+                    f"Status ID: {test.get('status_id')}"
+                )
+            return "\n".join(output)
+        except httpx.HTTPStatusError as e:
+            return f"API Error: {e.response.status_code} - {e.response.text}"
+        except Exception as e:
+            return f"Error: {str(e)}"
+
+
+async def _find_run_test_id(client: httpx.AsyncClient, run_id: int, case_id: int) -> Optional[int]:
+    url = (
+        f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/results"
+        f"?case_id={case_id}&get_latest_result=true&per_page=100"
+    )
+    response = await client.get(url, headers=get_headers())
+    response.raise_for_status()
+    for result in response.json().get("result", []):
+        if result.get("case_id") == case_id:
+            return result.get("test_id")
+    return None
+
+
+def _build_test_result_payload(
+    status_id: int,
+    comment: Optional[str] = None,
+    elapsed: Optional[int] = None
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"status_id": status_id}
+    if comment:
+        payload["comment"] = comment
+    if elapsed is not None:
+        payload["elapsed"] = elapsed
+    return payload
+
+
+@mcp.tool()
+async def add_test_result(
+    project_id: int,
+    run_id: int,
+    case_id: int,
+    status: str,
+    comment: Optional[str] = None,
+    elapsed: Optional[int] = None
+) -> str:
+    """
+    Record a pass/fail (or other) result for a case in a manual test run.
+
+    Args:
+        project_id: Project ID, used to resolve status names such as passed/failed.
+        run_id: Manual test run ID.
+        case_id: Repository case ID.
+        status: Status name (`passed`, `failed`, `blocked`) or numeric status ID.
+        comment: Optional result comment/evidence.
+        elapsed: Optional elapsed time in seconds.
+    """
+    if not TESTMO_BASE_URL:
+        return "Error: TESTMO_BASE_URL is not configured."
+
+    async with httpx.AsyncClient() as client:
+        try:
+            status_response = await client.get(
+                f"{clean_url(TESTMO_BASE_URL)}/projects/{project_id}/statuses",
+                headers=get_headers()
+            )
+            status_response.raise_for_status()
+            statuses = status_response.json().get("result", [])
+            status_id = _match_status_id(statuses, status)
+            if status_id is None:
+                available = ", ".join(
+                    f"{item.get('id')}={item.get('name')}" for item in statuses
+                )
+                return f"Unknown status '{status}'. Available: {available}"
+
+            run_test_id = await _find_run_test_id(client, run_id, case_id)
+            if not run_test_id:
+                return (
+                    f"Could not find case {case_id} in run {run_id}. "
+                    "Confirm the case is included in the run with list_run_tests."
+                )
+
+            payload = _build_test_result_payload(status_id, comment, elapsed)
+
+            url = f"{clean_url(TESTMO_BASE_URL)}/runs/{run_id}/tests/{run_test_id}/results"
+            response = await client.post(url, json=payload, headers=get_headers())
+            response.raise_for_status()
+            result = response.json().get("result", response.json())
+            result_id = result.get("id") if isinstance(result, dict) else None
+            return (
+                f"Success! Result recorded.\nRun ID: {run_id}\nCase ID: {case_id}\n"
+                f"Test ID: {run_test_id}\nStatus ID: {status_id}"
+                + (f"\nResult ID: {result_id}" if result_id else "")
+            )
+        except httpx.HTTPStatusError as e:
+            return f"Failed to record result: {e.response.text}"
+        except Exception as e:
+            return f"Error: {str(e)}"
 
 
 @mcp.tool()
